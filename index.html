@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MicPro PWA</title>
+    <link rel="manifest" href="manifest.json">
+    <style>
+        body { background: #1a1a1a; color: #00ffcc; font-family: 'Segoe UI', sans-serif; text-align: center; padding: 20px; }
+        .rack { border: 2px solid #333; padding: 25px; border-radius: 15px; display: inline-block; background: #222; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        .control-group { margin: 20px; display: inline-block; vertical-align: top; background: #2a2a2a; padding: 10px; border-radius: 8px; }
+        button { background: #00ffcc; color: black; border: none; padding: 15px 30px; font-weight: bold; border-radius: 50px; cursor: pointer; font-size: 1.1em; transition: 0.3s; }
+        button:active { transform: scale(0.95); background: #00ccaa; }
+        input[type=range] { display: block; width: 140px; accent-color: #00ffcc; margin-top: 10px; }
+        label { font-size: 0.8em; text-transform: uppercase; letter-spacing: 1px; }
+        .meter { width: 100%; height: 12px; background: #111; margin: 15px 0; border-radius: 6px; overflow: hidden; border: 1px solid #444; }
+        #level-bar { width: 0%; height: 100%; background: linear-gradient(90deg, #00ffcc, #ffff00, #ff0000); transition: width 0.05s; }
+    </style>
+</head>
+<body>
+
+    <h2>Wireless Mic Pro</h2>
+    <div class="rack">
+        <button id="start-btn">ACTIVAR MICRÓFONO</button>
+        
+        <div class="meter">
+            <div id="level-bar"></div>
+        </div>
+
+        <div class="control-group">
+            <label>Compresión (Yamaha)</label>
+            <input type="range" id="comp-threshold" min="-60" max="0" value="-24">
+            <small>Threshold</small>
+        </div>
+
+        <div class="control-group">
+            <label>Brillo Vocal (2.5kHz)</label>
+            <input type="range" id="eq-high" min="-12" max="12" value="4">
+            <small>Gain dB</small>
+        </div>
+
+        <div class="control-group">
+            <label>Anti-Feedback</label>
+            <div style="margin-top:10px;">
+                <input type="checkbox" id="feedback-kill" style="transform: scale(1.5);">
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let audioCtx;
+        let micStream;
+        let analyzer;
+        let dataArray;
+
+        document.getElementById('start-btn').onclick = async () => {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)({
+                    latencyHint: 'interactive',
+                    sampleRate: 48000
+                });
+            }
+            
+            if (audioCtx.state === 'suspended') await audioCtx.resume();
+            
+            try {
+                micStream = await navigator.mediaDevices.getUserMedia({
+                    audio: {
+                        echoCancellation: false,
+                        noiseSuppression: false,
+                        autoGainControl: false
+                    }
+                });
+                setupAudioNodes();
+                document.getElementById('start-btn').innerText = "MICRÓFONO ACTIVO";
+                document.getElementById('start-btn').style.background = "#555";
+            } catch (err) {
+                alert("Error: Asegúrate de usar HTTPS y dar permisos de micrófono.");
+            }
+        };
+
+        function setupAudioNodes() {
+            const source = audioCtx.createMediaStreamSource(micStream);
+            
+            // Compresor estilo Yamaha MG
+            const compressor = audioCtx.createDynamicsCompressor();
+            compressor.threshold.value = -24;
+            compressor.knee.value = 30;
+            compressor.ratio.value = 12;
+            compressor.attack.value = 0.003;
+            compressor.release.value = 0.25;
+
+            // EQ para claridad
+            const eqHigh = audioCtx.createBiquadFilter();
+            eqHigh.type = "peaking";
+            eqHigh.frequency.value = 2500;
+            eqHigh.gain.value = 4;
+
+            // Notch para Feedback
+            const notch = audioCtx.createBiquadFilter();
+            notch.type = "notch";
+            notch.frequency.value = 1000;
+            notch.Q.value = 10;
+
+            // Analizador para el Vúmetro
+            analyzer = audioCtx.createAnalyser();
+            analyzer.fftSize = 256;
+            dataArray = new Uint8Array(analyzer.frequencyBinCount);
+
+            // Conexión
+            source.connect(eqHigh)
+                  .connect(compressor)
+                  .connect(notch)
+                  .connect(analyzer)
+                  .connect(audioCtx.destination);
+
+            // Eventos de la Interfaz
+            document.getElementById('comp-threshold').oninput = (e) => {
+                compressor.threshold.setValueAtTime(e.target.value, audioCtx.currentTime);
+            };
+            document.getElementById('eq-high').oninput = (e) => {
+                eqHigh.gain.setValueAtTime(e.target.value, audioCtx.currentTime);
+            };
+            
+            drawMeter();
+        }
+
+        function drawMeter() {
+            analyzer.getByteFrequencyData(dataArray);
+            let average = dataArray.reduce((a, b) => a + b) / dataArray.length;
+            document.getElementById('level-bar').style.width = average + "%";
+            requestAnimationFrame(drawMeter);
+        }
+
+        // ==========================================
+        // PARTE 3: REGISTRO DEL SERVICE WORKER
+        // ==========================================
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('./sw.js')
+                    .then(reg => console.log('Service Worker registrado con éxito'))
+                    .catch(err => console.log('Error al registrar SW', err));
+            });
+        }
+    </script>
+</body>
+</html>
